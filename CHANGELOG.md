@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-30
+
 ### Changed
 
 - The minimum overlap is now adaptive when `--min-overlap` is omitted: if no credible match is found at the initial threshold, it is halved down to a floor so that overlaps shorter than expected are detected. Results that match at the initial threshold are unchanged.
