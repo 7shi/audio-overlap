@@ -8,6 +8,7 @@ class AnalysisConfig:
     expected_overlap: float = 10.0
     search_window: float | None = None
     min_overlap: float | None = None
+    min_overlap_floor: float = 0.25
     coarse_sample_rate: int = 4000
     fine_sample_rate: int = 16000
     refine_margin: float = 1.5
@@ -27,3 +28,4 @@ class OverlapResult:
     overlap_duration: float
     score: float
     confidence: float
+    min_overlap: float

@@ -15,7 +15,9 @@ def _quote_path(path: Path) -> str:
     return shlex.quote(str(path))
 
 
-def _build_ffmpeg_examples(file1: Path, file2: Path, overlap_start: float, file2_overlap_end: float) -> tuple[str, str, str]:
+def _build_ffmpeg_examples(
+    file1: Path, file2: Path, file1_duration: float, overlap_start: float, file2_overlap_end: float
+) -> tuple[str, str, str]:
     quoted_file1 = _quote_path(file1)
     quoted_file2 = _quote_path(file2)
     quoted_audio = shlex.quote("full_audio.m4a")
@@ -35,7 +37,7 @@ def _build_ffmpeg_examples(file1: Path, file2: Path, overlap_start: float, file2
     )
     cut_file2 = (
         f"ffmpeg -i {quoted_file1} -i {quoted_file2} -i {quoted_audio} "
-        f'-filter_complex "[0:v]setpts=PTS-STARTPTS[v0];'
+        f'-filter_complex "[0:v]trim=start=0:end={file1_duration:.3f},setpts=PTS-STARTPTS[v0];'
         f'[1:v]trim=start={file2_overlap_end:.3f},setpts=PTS-STARTPTS[v1];'
         f'{concat_suffix}" '
         f'-map "[v]" -map 2:a:0 -c:v libx264 -c:a aac -shortest {cut_file2_output}'
@@ -61,7 +63,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("file2", type=Path, help="Second media file")
     parser.add_argument("--expected-overlap", type=float, default=defaults.expected_overlap, help="Expected overlap length in seconds")
     parser.add_argument("--search-window", type=float, default=None, help="Seconds to inspect at the tail/head boundaries")
-    parser.add_argument("--min-overlap", type=float, default=None, help="Minimum credible overlap length in seconds")
+    parser.add_argument(
+        "--min-overlap",
+        type=float,
+        default=None,
+        help="Fixed minimum credible overlap length in seconds; when omitted, starts from half of --expected-overlap (at least 2s) and halves it down to --min-overlap-floor while no credible overlap is found",
+    )
+    parser.add_argument(
+        "--min-overlap-floor",
+        type=float,
+        default=defaults.min_overlap_floor,
+        help="Lowest minimum overlap tried when --min-overlap is omitted",
+    )
     parser.add_argument("--coarse-sample-rate", type=int, default=defaults.coarse_sample_rate, help="Sample rate for coarse search")
     parser.add_argument("--fine-sample-rate", type=int, default=defaults.fine_sample_rate, help="Sample rate for refinement")
     parser.add_argument("--refine-margin", type=float, default=defaults.refine_margin, help="Seconds of margin around the coarse match")
@@ -78,6 +91,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         expected_overlap=args.expected_overlap,
         search_window=args.search_window,
         min_overlap=args.min_overlap,
+        min_overlap_floor=args.min_overlap_floor,
         coarse_sample_rate=args.coarse_sample_rate,
         fine_sample_rate=args.fine_sample_rate,
         refine_margin=args.refine_margin,
@@ -101,9 +115,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(f"overlap_duration:    {result.overlap_duration:.3f}s")
     print(f"score:               {result.score:.3f}")
     print(f"confidence:          {result.confidence:.3f}")
+    print(f"min_overlap:         {result.min_overlap:.3f}s")
     cut_file1, cut_file2, keep_3s_overlap = _build_ffmpeg_examples(
         args.file1,
         args.file2,
+        result.file1_duration,
         result.file1_overlap_start,
         result.file2_overlap_end,
     )

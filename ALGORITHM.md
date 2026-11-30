@@ -28,6 +28,8 @@ The numerator is large when the two waveforms have the same oscillatory structur
 
 Only non-negative lags are considered, and only lags with enough shared support are accepted. That minimum-overlap constraint matters because correlation values computed from very short intersections are unstable and easy to over-interpret.
 
+The minimum overlap is therefore applied adaptively. The detector first uses a strict threshold derived from the expected overlap. If that yields no credible match, any real overlap must be shorter than the threshold, so the detector halves the threshold step by step down to a floor and evaluates every level. Since a lower threshold searches a superset of lags, its best score can only stay equal or rise; the detector keeps the strictest level whose score is within a small tolerance of the best one. A shorter window is accepted only when it correlates clearly better, which guards against partial matches that a slightly too strict threshold would otherwise favor.
+
 ## Why FFT appears
 
 A naive evaluation of $\rho(\tau)$ for every lag would be too expensive for long windows, since direct correlation scales roughly like the product of the two sequence lengths. The detector therefore uses the convolution theorem: correlation in the time domain can be computed through multiplication in the frequency domain, reducing the dominant cost to approximately $O(N \log N)$.

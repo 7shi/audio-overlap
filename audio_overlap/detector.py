@@ -11,6 +11,7 @@ from .audio import extract_audio_segment, probe_duration
 from .models import AnalysisConfig, OverlapResult
 
 _EPSILON = 1e-9
+_RELAXED_SCORE_TOLERANCE = 0.02
 
 
 class OverlapDetectionError(RuntimeError):
@@ -26,7 +27,10 @@ class _Match:
 
 
 def detect_overlap(file1: Path, file2: Path, config: AnalysisConfig) -> OverlapResult:
-    duration1 = probe_duration(file1)
+    # file1 is measured on its audio timeline: the overlap ends where its audio
+    # ends, even if its video runs slightly longer. file2's length does not
+    # affect detection, so it is reported as the full (longest-stream) length.
+    duration1 = probe_duration(file1, audio_only=True)
     duration2 = probe_duration(file2)
 
     search_window = _resolved_search_window(config)
@@ -91,13 +95,63 @@ def _detect_from_windows(
     if tail_audio.size < 2 or head_audio.size < 2:
         raise OverlapDetectionError("Not enough audio for overlap detection")
 
+    def attempt(min_overlap: float) -> OverlapResult:
+        return _detect_with_min_overlap(
+            tail_audio=tail_audio,
+            head_audio=head_audio,
+            tail_start_seconds=tail_start_seconds,
+            file1_duration=file1_duration,
+            file2_duration=file2_duration,
+            sample_rate=sample_rate,
+            config=config,
+            min_overlap=min_overlap,
+        )
+
+    strict, *relaxed = _min_overlap_candidates(config)
+    try:
+        return attempt(strict)
+    except OverlapDetectionError as error:
+        if not relaxed:
+            raise
+        last_error = error
+
+    # The strict threshold excluded every credible lag, so any true overlap is
+    # shorter than it. A relaxed threshold may still accept a partial match that
+    # only approximates the true lag, so try every level and keep the strictest
+    # one whose score is close to the best: shorter windows win only when they
+    # correlate clearly better.
+    results: list[OverlapResult] = []
+    for min_overlap in relaxed:
+        try:
+            results.append(attempt(min_overlap))
+        except OverlapDetectionError as error:
+            last_error = error
+    if not results:
+        raise last_error
+
+    best_score = max(result.score for result in results)
+    return next(result for result in results if result.score >= best_score - _RELAXED_SCORE_TOLERANCE)
+
+
+def _detect_with_min_overlap(
+    *,
+    tail_audio: np.ndarray,
+    head_audio: np.ndarray,
+    tail_start_seconds: float,
+    file1_duration: float,
+    file2_duration: float,
+    sample_rate: int,
+    config: AnalysisConfig,
+    min_overlap: float,
+) -> OverlapResult:
+
     coarse_tail = _resample_audio(tail_audio, sample_rate, config.coarse_sample_rate)
     coarse_head = _resample_audio(head_audio, sample_rate, config.coarse_sample_rate)
     coarse_match = _match_overlap(
         coarse_tail,
         coarse_head,
         sample_rate=config.coarse_sample_rate,
-        min_overlap_seconds=_resolved_min_overlap(config),
+        min_overlap_seconds=min_overlap,
     )
 
     coarse_start_seconds = coarse_match.lag_samples / config.coarse_sample_rate
@@ -105,7 +159,7 @@ def _detect_from_windows(
 
     refine_head_seconds = min(
         len(head_audio) / sample_rate,
-        max(_resolved_min_overlap(config) + (2.0 * config.refine_margin), coarse_overlap_seconds + (2.0 * config.refine_margin)),
+        max(min_overlap + (2.0 * config.refine_margin), coarse_overlap_seconds + (2.0 * config.refine_margin)),
     )
     refine_head_samples = max(1, int(round(refine_head_seconds * sample_rate)))
     refine_head = head_audio[:refine_head_samples]
@@ -123,7 +177,7 @@ def _detect_from_windows(
         refine_tail,
         refine_head,
         sample_rate=sample_rate,
-        min_overlap_seconds=_resolved_min_overlap(config),
+        min_overlap_seconds=min_overlap,
     )
 
     file1_overlap_start = tail_start_seconds + refine_tail_offset_seconds + (fine_match.lag_samples / sample_rate)
@@ -154,6 +208,7 @@ def _detect_from_windows(
         overlap_duration=overlap_duration,
         score=fine_match.score,
         confidence=confidence,
+        min_overlap=min_overlap,
     )
 
 
@@ -163,10 +218,24 @@ def _resolved_search_window(config: AnalysisConfig) -> float:
     return max(30.0, config.expected_overlap * 3.0)
 
 
-def _resolved_min_overlap(config: AnalysisConfig) -> float:
+def _min_overlap_candidates(config: AnalysisConfig) -> list[float]:
+    """Minimum-overlap thresholds to try, strictest first.
+
+    An explicit ``min_overlap`` is used as-is. Otherwise the search starts from
+    a threshold derived from ``expected_overlap`` and, while no credible match
+    is found, halves it down to ``min_overlap_floor``. Overlaps that pass the
+    strict threshold are therefore unaffected, and shorter ones are still found.
+    """
     if config.min_overlap is not None:
-        return config.min_overlap
-    return max(2.0, config.expected_overlap * 0.5)
+        return [config.min_overlap]
+
+    value = max(2.0, config.expected_overlap * 0.5)
+    floor = min(config.min_overlap_floor, value)
+    candidates = [value]
+    while value > floor:
+        value = max(floor, value / 2.0)
+        candidates.append(value)
+    return candidates
 
 
 def _resample_audio(audio: np.ndarray, source_rate: int, target_rate: int) -> np.ndarray:

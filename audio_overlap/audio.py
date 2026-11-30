@@ -11,13 +11,22 @@ class MediaError(RuntimeError):
     """Raised when media probing or decoding fails."""
 
 
-def probe_duration(path: Path) -> float:
+def probe_duration(path: Path, *, audio_only: bool = False) -> float:
+    """Return the media duration.
+
+    With ``audio_only``, return the duration of the first audio stream, falling
+    back to the container duration only when the stream does not report one.
+    Otherwise return the container duration, which covers the longest stream.
+    The file must contain an audio stream in either case.
+    """
     command = [
         "ffprobe",
         "-v",
         "error",
+        "-select_streams",
+        "a:0",
         "-show_entries",
-        "format=duration",
+        "stream=duration:format=duration",
         "-of",
         "json",
         str(path),
@@ -36,7 +45,11 @@ def probe_duration(path: Path) -> float:
         raise MediaError(completed.stderr.strip() or f"ffprobe failed for {path}")
 
     payload = json.loads(completed.stdout)
-    duration_text = payload.get("format", {}).get("duration")
+    streams = payload.get("streams", [])
+    if not streams:
+        raise MediaError(f"No audio stream found in {path}")
+    container_duration = payload.get("format", {}).get("duration")
+    duration_text = (streams[0].get("duration") or container_duration) if audio_only else container_duration
     if duration_text is None:
         raise MediaError(f"Could not determine duration for {path}")
 

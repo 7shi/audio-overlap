@@ -38,6 +38,34 @@ class DetectOverlapFromAudioTests(unittest.TestCase):
         self.assertGreater(result.score, 0.95)
         self.assertGreater(result.confidence, 0.9)
 
+    def test_detects_short_overlap_by_relaxing_min_overlap(self) -> None:
+        sample_rate = 16000
+        prefix = _make_signal(110.0, sample_rate, seed=7)
+        shared = _make_signal(2.2, sample_rate, seed=11, freqs=(262.0, 393.0, 587.0))
+        rest = _make_signal(20.0, sample_rate, seed=13, freqs=(150.0, 470.0, 690.0))
+
+        file1 = np.concatenate([prefix, shared], dtype=np.float32)
+        file2 = np.concatenate([shared, rest], dtype=np.float32)
+
+        result = detect_overlap_from_audio(file1, file2, sample_rate, AnalysisConfig(expected_overlap=10.0))
+
+        self.assertAlmostEqual(result.file1_overlap_start, 110.0, delta=0.05)
+        self.assertAlmostEqual(result.overlap_duration, 2.2, delta=0.05)
+        self.assertLess(result.min_overlap, 2.2)
+        self.assertGreater(result.score, 0.95)
+
+    def test_explicit_min_overlap_is_not_relaxed(self) -> None:
+        sample_rate = 16000
+        prefix = _make_signal(110.0, sample_rate, seed=7)
+        shared = _make_signal(2.2, sample_rate, seed=11, freqs=(262.0, 393.0, 587.0))
+        rest = _make_signal(20.0, sample_rate, seed=13, freqs=(150.0, 470.0, 690.0))
+
+        file1 = np.concatenate([prefix, shared], dtype=np.float32)
+        file2 = np.concatenate([shared, rest], dtype=np.float32)
+
+        with self.assertRaises(OverlapDetectionError):
+            detect_overlap_from_audio(file1, file2, sample_rate, AnalysisConfig(expected_overlap=10.0, min_overlap=5.0))
+
     def test_rejects_unrelated_audio(self) -> None:
         sample_rate = 16000
         file1 = _make_signal(120.0, sample_rate, seed=1)
